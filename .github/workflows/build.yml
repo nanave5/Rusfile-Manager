@@ -22,17 +22,17 @@ jobs:
       - name: Cache static Qt
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/rusfile-qt-6.11.3/install
-          key: qtbase-6.11.3-msvc2022-x64-static-raster-v1
+          path: ${{ runner.temp }}/rusfile-qt-6.11.3-no-winsdkicu/install
+          key: qtbase-6.11.3-msvc2022-x64-static-raster-no-winsdkicu-v2
       - name: Build Qt Widgets from source (static)
         shell: pwsh
-        run: ./scripts/build-qt.ps1 -Root "$env:RUNNER_TEMP/rusfile-qt-6.11.3" -Version $env:QT_VERSION
+        run: ./scripts/build-qt.ps1 -Root "$env:RUNNER_TEMP/rusfile-qt-6.11.3-no-winsdkicu" -Version $env:QT_VERSION
       - name: Rust filesystem tests
         run: cargo test --locked --target x86_64-pc-windows-msvc
       - name: Configure and link single EXE
         shell: pwsh
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP/rusfile-qt-6.11.3/install"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP/rusfile-qt-6.11.3-no-winsdkicu/install"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

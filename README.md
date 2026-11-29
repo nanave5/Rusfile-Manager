@@ -70,3 +70,7 @@ QtBase 6.11.3: https://download.qt.io/archive/qt/6.11/6.11.3/submodules/
 O workflow gera artefatos de teste, não publica releases públicas automaticamente. Qt tem licenças LGPL/GPL/comerciais; antes de distribuir publicamente um EXE estático, escolha uma licença compatível e cumpra as obrigações aplicáveis (avisos, textos de licença, código correspondente do Qt e possibilidade de relink conforme a licença, ou licença comercial válida). O script de compilação não constitui um pacote de conformidade de distribuição. O licenciamento do código próprio deve ser decidido pelo proprietário do projeto.
 
 Referência: https://www.qt.io/development/open-source-lgpl-obligations
+
+### Correção da compilação (ICU)
+
+O Qt é configurado com `-no-icu -no-feature-winsdkicu` para evitar também o ICU do Windows SDK. O cache e a pasta de compilação foram alterados para impedir a reutilização da versão anterior. O verificador de DLLs continua bloqueando ICU e runtimes externos. A inicialização no Windows e a compatibilidade com Wine devem ser verificadas na próxima compilação.
