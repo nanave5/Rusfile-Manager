@@ -19,7 +19,8 @@ unsafe fn report(buf: *mut u16, cap: usize, f: impl FnOnce() -> io::Result<()>) 
     }
     if msg.is_empty() { 0 } else { 1 }
 }
-type EntryCallback = unsafe extern "C" fn(*mut std::ffi::c_void,*const u16,*const u16,u32,u64,i64);
+type EntryCallback = unsafe extern "C" fn(*mut std::ffi::c_void,*const u16,u32,u64,i64);
+type ContinueCallback = unsafe extern "C" fn(*mut std::ffi::c_void)->i32;
 
 // WIN32_FIND_DATAW layout from the Windows SDK (no extra runtime DLLs).
 #[repr(C)]
@@ -68,8 +69,9 @@ pub unsafe extern "C" fn rf_disk_free(p:*const u16, available:*mut u64)->i32 {
     })
 }
 #[no_mangle]
-pub unsafe extern "C" fn rf_list(p:*const u16, hidden:i32, cb:EntryCallback, ctx:*mut std::ffi::c_void, err:*mut u16, cap:usize)->i32 {
+pub unsafe extern "C" fn rf_list(p:*const u16, hidden:i32, cb:EntryCallback, keep_going:ContinueCallback, ctx:*mut std::ffi::c_void, err:*mut u16, cap:usize)->i32 {
     report(err,cap,||{
+        if keep_going(ctx)==0 {return Ok(());}
         let dir=path(p)?;
         if !dir.is_absolute() { return Err(invalid("Use um caminho absoluto")); }
         let pattern=wide(dir.join("*").as_os_str());
@@ -88,22 +90,21 @@ pub unsafe extern "C" fn rf_list(p:*const u16, hidden:i32, cb:EntryCallback, ctx
         }
         let _guard=FindGuard(handle);
         loop {
+            if keep_going(ctx)==0 {return Ok(());}
             let n=data.name.iter().position(|&c|c==0).unwrap_or(data.name.len());
             let name=&data.name[..n];
             let attr=data.attributes;
             let special=name==[46] || name==[46,46];
             let invisible=hidden==0 && (attr&6!=0 || name.first()==Some(&46));
-            if !name.is_empty() && !special && !invisible {
+            if !name.is_empty() && n<data.name.len() && !special && !invisible {
                 let is_dir=attr&DIRECTORY!=0;
                 let flags=(is_dir as u32) | (((attr&REPARSE!=0) as u32)<<1);
-                let name_os=OsString::from_wide(name);
-                let w=wide(&name_os);
-                let full=wide(dir.join(&name_os).as_os_str());
                 let bytes=((data.size_high as u64)<<32)|data.size_low as u64;
                 // Never reopen/stat each item: an inaccessible or dangling link
                 // must not abort listing its siblings.
-                cb(ctx,w.as_ptr(),full.as_ptr(),flags,if is_dir {0}else{bytes},unix_seconds(&data.write));
+                cb(ctx,data.name.as_ptr(),flags,if is_dir {0}else{bytes},unix_seconds(&data.write));
             }
+            if keep_going(ctx)==0 {return Ok(());}
             if FindNextFileW(handle,&mut data)==0 {
                 let e=Error::last_os_error();
                 if e.raw_os_error()==Some(18) { return Ok(()); } // NO_MORE_FILES
@@ -157,15 +158,17 @@ pub unsafe extern "C" fn rf_operation(op:u32,src:*const u16,dst:*const u16,err:*
 #[cfg(test)]
 mod tests {
     use super::*;
-    unsafe extern "C" fn collect(ctx:*mut std::ffi::c_void,n:*const u16,_p:*const u16,flags:u32,size:u64,_t:i64) {
+    unsafe extern "C" fn collect(ctx:*mut std::ffi::c_void,n:*const u16,flags:u32,size:u64,_t:i64) {
         let mut len=0; while *n.add(len)!=0 { len+=1; }
         let items=&mut *(ctx as *mut Vec<(String,u32,u64)>);
         items.push((String::from_utf16_lossy(std::slice::from_raw_parts(n,len)),flags,size));
     }
+    unsafe extern "C" fn always_continue(_: *mut std::ffi::c_void)->i32 {1}
+    unsafe extern "C" fn stop_after_one(ctx: *mut std::ffi::c_void)->i32 {((&*(ctx as *const Vec<(String,u32,u64)>)).is_empty()) as i32}
     fn list(dir:&Path,hidden:i32)->io::Result<Vec<(String,u32,u64)>> {
         let mut entries=Vec::new(); let mut err=[0u16;1024];
         let w=wide(dir.as_os_str());
-        let rc=unsafe {rf_list(w.as_ptr(),hidden,collect,(&mut entries as *mut Vec<(String,u32,u64)>).cast(),err.as_mut_ptr(),err.len())};
+        let rc=unsafe {rf_list(w.as_ptr(),hidden,collect,always_continue,(&mut entries as *mut Vec<(String,u32,u64)>).cast(),err.as_mut_ptr(),err.len())};
         if rc==0 {Ok(entries)} else {Err(invalid(&String::from_utf16_lossy(&err[..err.iter().position(|&c|c==0).unwrap_or(err.len())])))}
     }
     #[test] fn native_directory_enumeration() {
@@ -176,6 +179,9 @@ mod tests {
         fs::write(dir.join("ação.txt"),b"abc").unwrap();
         fs::write(dir.join(".hidden"),b"x").unwrap();
         fs::create_dir(dir.join("subdir")).unwrap();
+        let mut canceled=Vec::<(String,u32,u64)>::new();let mut err=[0u16;1024];let path=wide(dir.as_os_str());
+        assert_eq!(unsafe {rf_list(path.as_ptr(),1,collect,stop_after_one,(&mut canceled as *mut Vec<(String,u32,u64)>).cast(),err.as_mut_ptr(),err.len())},0);
+        assert_eq!(canceled.len(),1);
         let visible=list(&dir,0).unwrap();
         assert!(visible.contains(&("ação.txt".into(),0,3)));
         assert!(visible.contains(&("subdir".into(),1,0)));

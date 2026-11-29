@@ -88,3 +88,14 @@ Foram removidos somente os atalhos Downloads, Imagens, Vídeos e Músicas da bar
 - Frontend MSVC com `/O1 /GL /Gy /Gw`, link `/LTCG /OPT:REF /OPT:ICF /INCREMENTAL:NO`. Rust usa `opt-level = "z"`, LTO, uma unidade de codegen e mantém unwind para proteger a fronteira FFI.
 - Cache separado e identificado pela versão do MSVC e pelo hash do script Qt; use um diretório de build novo na compilação manual. O workflow continua verificando DLLs e inicialização e registra o tamanho em bytes e MiB no resumo do Actions.
 - Sem UPX. Nenhum código de interface ou sistema de arquivos foi removido. A redução efetiva e a compatibilidade no Wine precisam ser verificadas após a compilação; módulos que já não entravam no link podem não afetar o tamanho final.
+
+
+## Otimização de RAM
+
+- `FileModel` (`QAbstractTableModel`) mantém um registro por entrada (nome, tamanho, data, flags), com prefixo de diretório compartilhado. Sem quatro `QStandardItem` por arquivo. Caminho, tipo, data, tamanho e ícones são produzidos sob demanda. O Rust entrega o nome direto do `WIN32_FIND_DATAW`, sem construir caminhos individuais durante a enumeração.
+- Apenas uma visualização (grade ou detalhes) existe de cada vez. A seleção e a ordenação permanecem no modelo compartilhado; a grade organiza os itens em lotes de 128. O modelo ainda enumera o diretório inteiro para preservar pesquisa e ordenação globais; não há paginação de arquivos.
+- Cancelamento cooperativo da enumeração entre chamadas Win32. Apenas uma leitura ativa e a navegação mais recente ficam pendentes; consultas de disco têm fila independente, também limitada à solicitação mais recente. Uma operação de arquivo pode executar em paralelo. Cada pool tem um worker e expira após 1 s ocioso. Uma chamada Win32 bloqueada não pode ser interrompida por esse mecanismo.
+- Cache global `QPixmapCache` limitado a 2048 KiB (não é um limite para toda a memória gráfica), três tamanhos de pixmap por ícone, histórico limitado a 128 caminhos por aba, seleção por intervalos sem gerar todos os índices das células.
+- Testes de enumeração/cancelamento Rust e `--model-test` (10.003 entradas sintéticas, filtros, ordenação, seleção, troca de visualização e limpeza). O CI executa o teste antes do smoke test existente. A configuração do Qt estático e o cache de build anterior foram preservados.
+
+A redução real depende da pasta, do Wine e do tradutor de CPU; o custo base do Qt não foi eliminado. Compare a mesma pasta, tamanho da janela e modo de visualização, após alguns segundos ocioso, na mesma sessão do Wine. No Android, compare PSS (e, se disponível, USS) do mesmo conjunto de processos; não compare RSS de um processo com PSS de outro. Não há medição real de RAM incluída neste patch.
