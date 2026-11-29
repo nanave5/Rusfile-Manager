@@ -10,15 +10,20 @@
 #include <QPixmapCache>
 #include <QThreadPool>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <memory>
 #include <utility>
 #include "core.h"
+#include "background_read.h"
 #include "pad_input.h"
 #include "xinput_backend.h"
 
 namespace {
 const int PathRole=Qt::UserRole+1, DirRole=Qt::UserRole+2;
+constexpr int ReadPollMs = 25;
+constexpr int SlowReadPollMs = 100;
+constexpr int ReadTimeoutMs = 10000;
 QString from16(const char16_t *s) {return QString::fromUtf16(s);}
 const char16_t *u16(const QString &s) {return reinterpret_cast<const char16_t*>(s.utf16());}
 QString native(const QString &s){return QDir::toNativeSeparators(s);}
@@ -134,16 +139,25 @@ protected:bool lessThan(const QModelIndex &a,const QModelIndex &b)const override
 class Window:public QMainWindow{
     FileModel *model;SortFilter *proxy;QListView *grid=nullptr;QTreeView *details=nullptr;QStackedWidget *stack;QItemSelectionModel *selection;
     int sortColumn=0;Qt::SortOrder sortOrder=Qt::AscendingOrder;
-    QThreadPool scanPool,diskPool,jobPool;
+    QThreadPool jobPool;
+    std::array<BackgroundRead<Scan>, 2> scans;
+    BackgroundRead<QString> diskRead;
+    QTimer readTimer;
+    QElapsedTimer scanClock, diskClock;
     Generation latest=std::make_shared<std::atomic<quint64>>(0);
-    bool scanRunning=false,diskRunning=false,testing=false;quint64 diskPending=0;QString diskPath;
+    bool scanPending = false, testing = false;
+    int activeScan = -1;
+    quint64 diskRequest = 0, activeDisk = 0;
     QListWidget *places;QTabBar *tabs;QLineEdit *address,*search;QLabel *status=nullptr,*space,*heading;QToolButton *back,*forward,*up,*refresh,*gridButton,*listButton,*themeButton,*newButton,*moreButton,*plusButton;
     QVector<Tab> histories;QStringList clipboard;bool cut=false,hidden=false,dark=true,busy=false;quint64 generation=0;int active=0;
     XInputBackend controller;pad::Input padInput;QTimer *padTimer=nullptr;QElapsedTimer padClock;QAction *padAction=nullptr;
     QString scanError; QHash<QString,QIcon> icons;QAction *hiddenAction,*themeAction;QMenu *options;QSettings settings;
 public:
     explicit Window(bool test=false):testing(test),settings(QSettings::IniFormat,QSettings::UserScope,"Rusfile","Rusfile Manager"){
-        for(auto *pool:{&scanPool,&diskPool,&jobPool}){pool->setMaxThreadCount(1);pool->setExpiryTimeout(1000);}
+        jobPool.setMaxThreadCount(1);
+        jobPool.setExpiryTimeout(1000);
+        readTimer.setInterval(ReadPollMs);
+        connect(&readTimer, &QTimer::timeout, this, [this]{ pollReads(); });
         setWindowTitle("Rusfile Manager");resize(1040,660);setMinimumSize(600,390);
         dark=settings.value("dark",true).toBool();hidden=settings.value("hidden",false).toBool();
         auto *root=new QWidget;setCentralWidget(root);auto *outer=new QVBoxLayout(root);outer->setContentsMargins(0,0,0,0);outer->setSpacing(0);
@@ -193,9 +207,23 @@ public:
         view(true);if(details||!grid||stack->count()!=1||grid->selectionModel()!=selection||selected().size()!=1)return 18;
         model->setDark(false);if(model->index(1,0).data(Qt::DecorationRole).value<QIcon>().isNull())return 19;
         model->replace("C:/");if(proxy->rowCount()!=0||!selected().isEmpty())return 20;
+        QTemporaryDir temp;
+        if (!temp.isValid() || !QDir(temp.path()).mkdir("destino")) return 25;
+        const auto target = temp.filePath("destino");
+        QFile file(QDir(target).filePath("ação.txt"));
+        if (!file.open(QIODevice::WriteOnly)) return 26;
+        file.close();
+        addTab(temp.path());
+        navigate(target);
+        QEventLoop reads;
+        connect(&readTimer, &QTimer::timeout, &reads, [this, &reads]{ if (!scanPending) reads.quit(); });
+        QTimer::singleShot(5000, &reads, &QEventLoop::quit);
+        if (scanPending) reads.exec();
+        if (scanPending || !scanError.isEmpty() || model->rowCount() != 1
+                || model->index(0, 0).data().toString() != QStringLiteral("ação.txt")) return 27;
         return 0;
     }
-protected:void closeEvent(QCloseEvent *event)override{if(busy){QMessageBox::information(this,"Operação em andamento","Aguarde a operação de arquivos terminar antes de fechar.");event->ignore();}else{latest->fetch_add(1,std::memory_order_relaxed);diskPending=0;settings.sync();event->accept();}}
+protected:void closeEvent(QCloseEvent *event)override{if(busy){QMessageBox::information(this,"Operação em andamento","Aguarde a operação de arquivos terminar antes de fechar.");event->ignore();}else{latest->fetch_add(1,std::memory_order_relaxed);readTimer.stop();settings.sync();event->accept();}}
 private:
     template<class F>QToolButton *button(QHBoxLayout *l,const QString &id,const QString &tip,F f){auto *b=new QToolButton;b->setProperty("glyph",id);b->setToolTip(tip);b->setAccessibleName(tip);b->setIconSize(QSize(21,21));b->setFixedSize(35,34);connect(b,&QToolButton::clicked,this,f);l->addWidget(b);return b;}
     template<class F>void shortcut(const QString &key,F f){auto *s=new QShortcut(QKeySequence(key),this);connect(s,&QShortcut::activated,this,f);}
@@ -336,28 +364,74 @@ QSplitter::handle {background:%4;}
         QString p=current();auto &t=histories[active];
         address->setText(native(p));heading->setText(label(p));tabs->setTabText(active,label(p));tabs->setTabToolTip(active,native(p));setWindowTitle("Rusfile Manager — "+native(p));
         back->setEnabled(t.index>0);forward->setEnabled(t.index+1<t.paths.size());up->setEnabled(!driveRoot(p)&&p!="/");
-        ++generation;latest->store(generation,std::memory_order_relaxed);diskPending=0;
-        scanError.clear();highlightPlace();model->replace(p);search->clear();status->setText("Carregando…");space->clear();
-        if(!scanRunning)startScan();
+        ++generation;
+        latest->store(generation,std::memory_order_relaxed);
+        diskRequest = 0;
+        scanPending = true;
+        activeScan = -1;
+        scanClock.start();
+        scanError.clear();highlightPlace();model->replace(p);search->clear();updateStatus();space->clear();
+        startScan();
+        if (readTimer.interval() != ReadPollMs) readTimer.setInterval(ReadPollMs);
+        if (scanPending && !readTimer.isActive()) readTimer.start();
     }
-    void startScan(){
-        scanRunning=true;const auto id=generation;const auto p=current();
-        auto *w=new QFutureWatcher<Scan>(this);
-        connect(w,&QFutureWatcher<Scan>::finished,this,[this,w,id,p]{
-            auto r=w->future().takeResult();w->deleteLater();scanRunning=false;
-            if(id!=generation){startScan();return;} // coalesce every intermediate navigation
-            const bool readable=r.error.isEmpty()||!r.entries.isEmpty();
-            populate(p,std::move(r));
-            if(readable){diskPath=p;diskPending=id;if(!diskRunning)startDisk();}
-        });
-        w->setFuture(QtConcurrent::run(&scanPool,[p,h=hidden,token=latest,id]{return scan(p,h,token,id);}));
+    void startScan() {
+        // A request stuck in FindFirstFileW must leave a slot for another folder.
+        for (int i = 0; i < int(scans.size()); ++i) {
+            if (scans[i].running()) continue;
+            if (scans[i].start([p=current(), h=hidden, token=latest, id=generation]{
+                return scan(p, h, token, id);
+            })) {
+                activeScan = i;
+            } else {
+                scanPending = false;
+                scanError = "Não foi possível iniciar a leitura da pasta.";
+                updateStatus();
+            }
+            return;
+        }
     }
-    void startDisk(){
-        if(!diskPending)return;
-        diskRunning=true;const auto id=diskPending;const auto p=diskPath;diskPending=0;diskPath.clear();
-        auto *w=new QFutureWatcher<QString>(this);
-        connect(w,&QFutureWatcher<QString>::finished,this,[this,w,id]{auto text=w->result();w->deleteLater();diskRunning=false;if(id==generation)space->setText(text);if(diskPending==generation)startDisk();});
-        w->setFuture(QtConcurrent::run(&diskPool,[p]{uint64_t bytes=0;auto path=native(p);return rf_disk_free(u16(path),&bytes)==0?QString("Livre: ")+sizeText(bytes):QString();}));
+
+    void pollReads() {
+        if (scanPending) {
+            std::optional<Scan> result;
+            if (activeScan >= 0 && scans[activeScan].take(result)) {
+                activeScan = -1;
+                scanPending = false;
+                if (result) {
+                    if (result->error.isEmpty() || !result->entries.isEmpty()) diskRequest = generation;
+                    populate(current(), std::move(*result));
+                } else {
+                    scanError = "A leitura da pasta falhou.";
+                    updateStatus();
+                }
+            } else if (activeScan < 0) {
+                startScan();
+            }
+            if (scanPending && scanClock.elapsed() >= ReadTimeoutMs && readTimer.interval() != SlowReadPollMs) {
+                readTimer.setInterval(SlowReadPollMs);
+                updateStatus();
+            }
+        }
+
+        std::optional<QString> freeSpace;
+        if (activeDisk && diskRead.take(freeSpace)) {
+            if (activeDisk == generation && freeSpace) space->setText(*freeSpace);
+            activeDisk = 0;
+        } else if (activeDisk && diskClock.elapsed() >= ReadTimeoutMs) {
+            activeDisk = 0;
+        }
+        if (diskRequest == generation && diskRequest && !diskRead.running()) {
+            if (diskRead.start([p=native(current())] {
+                uint64_t bytes = 0;
+                return rf_disk_free(u16(p), &bytes) == 0 ? QString("Livre: ") + sizeText(bytes) : QString();
+            })) {
+                activeDisk = diskRequest;
+                diskClock.start();
+            }
+            diskRequest = 0;
+        }
+        if (!scanPending && !activeDisk) readTimer.stop();
     }
     void populate(const QString &p,Scan r){
         if(!r.error.isEmpty())scanError=(r.entries.isEmpty()?QString("Não foi possível abrir: "):QString("Leitura incompleta: "))+r.error;
@@ -369,7 +443,23 @@ QSplitter::handle {background:%4;}
         std::sort(ranges.begin(),ranges.end());for(auto r:ranges){if(merged.isEmpty()||r.first>merged.last().second+1)merged.append(r);else merged.last().second=qMax(merged.last().second,r.second);}return merged;
     }
     QStringList selected()const{QStringList out;for(auto r:selectedRanges())for(int row=r.first;row<=r.second;++row){auto p=proxy->index(row,0).data(PathRole).toString();if(!p.isEmpty())out<<p;}return out;}
-    void updateStatus(){if(!status)return;if(!scanError.isEmpty()){status->setText(scanError);return;}qsizetype n=0;for(auto r:selectedRanges())n+=r.second-r.first+1;status->setText(QString::number(proxy->rowCount())+" itens"+(n?"  •  "+QString::number(n)+" selecionados":"")+(busy?"  •  Operação em andamento…":""));}
+    void updateStatus(){
+        if (!status) return;
+        if (scanPending) {
+            status->setText(scanClock.elapsed() < ReadTimeoutMs ? "Carregando…"
+                    : "A pasta está demorando a responder. Você pode abrir outra.");
+            return;
+        }
+        if (!scanError.isEmpty()) {
+            status->setText(scanError);
+            return;
+        }
+        qsizetype n = 0;
+        for (auto range : selectedRanges()) n += range.second - range.first + 1;
+        status->setText(QString::number(proxy->rowCount()) + " itens"
+                + (n ? "  •  " + QString::number(n) + " selecionados" : "")
+                + (busy ? "  •  Operação em andamento…" : ""));
+    }
     void open(QModelIndex i){i=i.siblingAtColumn(0);auto p=i.data(PathRole).toString();if(p.isEmpty())return;if(i.data(DirRole).toBool()){navigate(p);return;}if(QFileInfo(p).suffix().compare("exe",Qt::CaseInsensitive)==0){if(!QProcess::startDetached(native(p),{},native(QFileInfo(p).absolutePath())))QMessageBox::warning(this,"Falha ao abrir",native(p));}else if(!QDesktopServices::openUrl(QUrl::fromLocalFile(p)))QMessageBox::warning(this,"Falha ao abrir",native(p));}
     void copy(bool move){if(busy)return;clipboard=selected();cut=move;if(clipboard.isEmpty())return;auto *mime=new QMimeData;QList<QUrl> urls;for(auto p:clipboard)urls<<QUrl::fromLocalFile(p);mime->setUrls(urls);mime->setData("application/x-rusfile-cut",move?"1":"0");QApplication::clipboard()->setMimeData(mime);status->setText(QString::number(clipboard.size())+(move?" itens recortados":" itens copiados"));}
     void paste(){if(busy)return;QStringList paths;auto *mime=QApplication::clipboard()->mimeData();bool move=false;if(mime&&mime->hasUrls()){for(auto u:mime->urls())if(u.isLocalFile())paths<<QDir::cleanPath(u.toLocalFile());move=mime->data("application/x-rusfile-cut")=="1"&&paths==clipboard&&cut;}if(paths.isEmpty())return;QVector<Job> jobs;for(auto p:paths)jobs.append({move?2u:1u,p,QDir(current()).filePath(label(p))});startJobs(jobs,move);}
