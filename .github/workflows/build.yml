@@ -1,4 +1,4 @@
-name: Build Windows EXE
+name: Rusfile Manager - Qt static EXE
 on:
   workflow_dispatch:
   push:
@@ -7,29 +7,45 @@ on:
 permissions:
   contents: read
 jobs:
-  build:
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-pc-windows-msvc
-            arch: x64
-          - target: i686-pc-windows-msvc
-            arch: x86
+  windows-x64:
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      QT_VERSION: '6.11.3'
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust target
-        run: rustup target add ${{ matrix.target }}
-      - name: Build release
-        run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Package standalone executable
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Prepare Rust
+        run: rustup target add x86_64-pc-windows-msvc
+      - name: Cache static Qt
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/rusfile-qt-6.11.3/install
+          key: qtbase-6.11.3-msvc2022-x64-static-raster-v1
+      - name: Build Qt Widgets from source (static)
+        shell: pwsh
+        run: ./scripts/build-qt.ps1 -Root "$env:RUNNER_TEMP/rusfile-qt-6.11.3" -Version $env:QT_VERSION
+      - name: Rust filesystem tests
+        run: cargo test --locked --target x86_64-pc-windows-msvc
+      - name: Configure and link single EXE
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP/rusfile-qt-6.11.3/install"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify EXE dependencies and startup
+        shell: pwsh
+        run: ./scripts/check-exe.ps1 -Exe build/RusfileManager-x64.exe
+      - name: Package EXE
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/rusfile-manager.exe" "dist/RusfileManager-${{ matrix.arch }}.exe"
+          Copy-Item build/RusfileManager-x64.exe dist/RusfileManager-x64.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: RusfileManager-${{ matrix.arch }}
-          path: dist/*.exe
+          name: RusfileManager-Qt-x64
+          path: dist/RusfileManager-x64.exe
           if-no-files-found: error
