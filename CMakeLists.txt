@@ -25,8 +25,21 @@ add_custom_command(OUTPUT "${RUST_LIB}"
 add_custom_target(rusfile_rust DEPENDS "${RUST_LIB}")
 qt_add_executable(RusfileManager WIN32 qt/main.cpp)
 add_dependencies(RusfileManager rusfile_rust)
-target_compile_options(RusfileManager PRIVATE /utf-8)
+target_compile_options(RusfileManager PRIVATE /utf-8
+    $<$<CONFIG:Release>:/O1>
+    $<$<CONFIG:Release>:/GL>
+    $<$<CONFIG:Release>:/Gy>
+    $<$<CONFIG:Release>:/Gw>)
+# Whole-program optimization of MSVC/Qt code; Rust has its own LTO.
+# Keep PE unwind information and the normal Windows loader intact.
+target_link_options(RusfileManager PRIVATE
+    $<$<CONFIG:Release>:/LTCG>
+    $<$<CONFIG:Release>:/OPT:REF>
+    $<$<CONFIG:Release>:/OPT:ICF>
+    $<$<CONFIG:Release>:/INCREMENTAL:NO>)
 target_link_libraries(RusfileManager PRIVATE Qt6::Widgets Qt6::Concurrent "${RUST_LIB}"
     advapi32 bcrypt kernel32 ntdll userenv ws2_32 dbghelp ole32 shell32 user32)
-qt_import_plugins(RusfileManager INCLUDE Qt6::QWindowsIntegrationPlugin)
+# The app uses Fusion and QPainter-generated icons, not external image loaders.
+# Retain the required Windows platform plugin; omit automatic plugin imports.
+qt_import_plugins(RusfileManager NO_DEFAULT INCLUDE Qt6::QWindowsIntegrationPlugin)
 set_target_properties(RusfileManager PROPERTIES OUTPUT_NAME "RusfileManager-x64")

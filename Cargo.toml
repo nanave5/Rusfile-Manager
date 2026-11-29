@@ -8,6 +8,9 @@ name = "rusfile_core"
 crate-type = ["staticlib", "rlib"]
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = true
 codegen-units = 1
+debug = 0
+# Preserve unwind: the Rust FFI boundary uses catch_unwind.
+panic = "unwind"

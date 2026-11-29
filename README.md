@@ -39,9 +39,9 @@ Requisitos: MSVC 2022 (C++ Desktop), Rust estável, CMake, Ninja, PowerShell. Em
 
 ```powershell
 rustup target add x86_64-pc-windows-msvc
-./scripts/build-qt.ps1 -Root C:/rusfile-qt
+./scripts/build-qt.ps1 -Root C:/rusfile-qt-size
 cargo test --locked --target x86_64-pc-windows-msvc
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=C:/rusfile-qt/install
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=C:/rusfile-qt-size/install
 cmake --build build --parallel 4
 ./scripts/check-exe.ps1 -Exe build/RusfileManager-x64.exe
 ```
@@ -80,3 +80,11 @@ O Qt é configurado com `-no-icu -no-feature-winsdkicu` para evitar também o IC
 A enumeração utiliza `GetLogicalDrives`, `FindFirstFileW` e `FindNextFileW` no Rust. Atributos, tamanho e data vêm da própria enumeração, sem reabrir cada arquivo. `GetFileAttributesW` distingue pasta vazia de falha quando necessário. Erros reais de enumeração são exibidos, mantendo itens já lidos. O Qt não bloqueia unidades por `QFileInfo::isDir()`; caminhos como `Z:` são normalizados para `Z:/`. O espaço livre usa `GetDiskFreeSpaceExW` em outra tarefa após exibir os itens. O histórico permite voltar de um caminho inacessível. As permissões e os mapeamentos do Wine continuam válidos.
 
 Foram removidos somente os atalhos Downloads, Imagens, Vídeos e Músicas da barra lateral. As pastas reais continuam intactas. Foram adicionados testes Windows para listagem, pasta vazia, UTF-16, ocultos, raiz de unidade e espaço livre.
+
+### Compilação otimizada para tamanho
+
+- QtBase estático com `-optimize-size -ltcg`, sem ICU, SSL, SQL, PrintSupport ou DBus. Esses módulos opcionais não são usados pela interface; os módulos Widgets, Gui, Core e Concurrent e o suporte de fontes, texto Unicode e regex continuam disponíveis.
+- O link inclui somente o plugin estático de plataforma Windows, sem plugins padrão adicionais. A interface usa Fusion e ícones desenhados pelo QPainter; não possui visualizador de imagens.
+- Frontend MSVC com `/O1 /GL /Gy /Gw`, link `/LTCG /OPT:REF /OPT:ICF /INCREMENTAL:NO`. Rust usa `opt-level = "z"`, LTO, uma unidade de codegen e mantém unwind para proteger a fronteira FFI.
+- Cache separado e identificado pela versão do MSVC e pelo hash do script Qt; use um diretório de build novo na compilação manual. O workflow continua verificando DLLs e inicialização e registra o tamanho em bytes e MiB no resumo do Actions.
+- Sem UPX. Nenhum código de interface ou sistema de arquivos foi removido. A redução efetiva e a compatibilidade no Wine precisam ser verificadas após a compilação; módulos que já não entravam no link podem não afetar o tamanho final.
