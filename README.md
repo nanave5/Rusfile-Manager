@@ -74,3 +74,9 @@ Referência: https://www.qt.io/development/open-source-lgpl-obligations
 ### Correção da compilação (ICU)
 
 O Qt é configurado com `-no-icu -no-feature-winsdkicu` para evitar também o ICU do Windows SDK. O cache e a pasta de compilação foram alterados para impedir a reutilização da versão anterior. O verificador de DLLs continua bloqueando ICU e runtimes externos. A inicialização no Windows e a compatibilidade com Wine devem ser verificadas na próxima compilação.
+
+### Compatibilidade com unidades Wine (Z:)
+
+A enumeração utiliza `GetLogicalDrives`, `FindFirstFileW` e `FindNextFileW` no Rust. Atributos, tamanho e data vêm da própria enumeração, sem reabrir cada arquivo. `GetFileAttributesW` distingue pasta vazia de falha quando necessário. Erros reais de enumeração são exibidos, mantendo itens já lidos. O Qt não bloqueia unidades por `QFileInfo::isDir()`; caminhos como `Z:` são normalizados para `Z:/`. O espaço livre usa `GetDiskFreeSpaceExW` em outra tarefa após exibir os itens. O histórico permite voltar de um caminho inacessível. As permissões e os mapeamentos do Wine continuam válidos.
+
+Foram removidos somente os atalhos Downloads, Imagens, Vídeos e Músicas da barra lateral. As pastas reais continuam intactas. Foram adicionados testes Windows para listagem, pasta vazia, UTF-16, ocultos, raiz de unidade e espaço livre.
