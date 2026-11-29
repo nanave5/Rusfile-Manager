@@ -9,7 +9,7 @@ if ($bad) { throw "Unexpected non-system runtime dependencies: $bad" }
 $model = Start-Process -FilePath $Exe -ArgumentList '--model-test' -PassThru
 if (-not $model.WaitForExit(30000)) { $model.Kill(); throw 'Compact model test timed out' }
 if ($model.ExitCode -ne 0) { throw "Compact model test failed: $($model.ExitCode)" }
-Write-Host 'Compact model tests passed (10003 entries, filter, sort, selection and view switching).'
+Write-Host 'Compact model, tab controls and XInput state tests passed (10003 entries, filter, sort, selection and view switching).'
 $p = Start-Process -FilePath $Exe -ArgumentList '--smoke-test' -PassThru
 if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'GUI smoke test timed out' }
 if ($p.ExitCode -ne 0) { throw "GUI smoke test exit code: $($p.ExitCode)" }

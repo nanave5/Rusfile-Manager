@@ -1,3 +1,6 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <QtWidgets>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QFutureWatcher>
@@ -11,6 +14,8 @@
 #include <memory>
 #include <utility>
 #include "core.h"
+#include "pad_input.h"
+#include "xinput_backend.h"
 
 namespace {
 const int PathRole=Qt::UserRole+1, DirRole=Qt::UserRole+2;
@@ -134,6 +139,7 @@ class Window:public QMainWindow{
     bool scanRunning=false,diskRunning=false,testing=false;quint64 diskPending=0;QString diskPath;
     QListWidget *places;QTabBar *tabs;QLineEdit *address,*search;QLabel *status=nullptr,*space,*heading;QToolButton *back,*forward,*up,*refresh,*gridButton,*listButton,*themeButton,*newButton,*moreButton,*plusButton;
     QVector<Tab> histories;QStringList clipboard;bool cut=false,hidden=false,dark=true,busy=false;quint64 generation=0;int active=0;
+    XInputBackend controller;pad::Input padInput;QTimer *padTimer=nullptr;QElapsedTimer padClock;QAction *padAction=nullptr;
     QString scanError; QHash<QString,QIcon> icons;QAction *hiddenAction,*themeAction;QMenu *options;QSettings settings;
 public:
     explicit Window(bool test=false):testing(test),settings(QSettings::IniFormat,QSettings::UserScope,"Rusfile","Rusfile Manager"){
@@ -148,21 +154,28 @@ public:
         gridButton=button(tools,"grid","Ícones",[this]{view(true);});listButton=button(tools,"list","Detalhes",[this]{view(false);});gridButton->setCheckable(true);listButton->setCheckable(true);
         newButton=button(tools,"new","Nova pasta",[this]{newFolder();});themeButton=button(tools,"theme","Alternar tema",[this]{toggleTheme();});moreButton=button(tools,"more","Mais opções",[]{});outer->addWidget(bar);
         auto *split=new QSplitter;split->setChildrenCollapsible(false);split->setHandleWidth(3);outer->addWidget(split,1);
-        auto *side=new QWidget;side->setObjectName("sidebar");auto *sl=new QVBoxLayout(side);sl->setContentsMargins(10,14,10,8);sl->setSpacing(8);auto *brand=new QLabel("RUSFILE  /  MANAGER");brand->setObjectName("brand");sl->addWidget(brand);places=new QListWidget;places->setFrameShape(QFrame::NoFrame);places->setIconSize(QSize(21,21));places->setSpacing(1);sl->addWidget(places,1);side->setMinimumWidth(142);split->addWidget(side);
+        auto *side=new QWidget;side->setObjectName("sidebar");auto *sl=new QVBoxLayout(side);sl->setContentsMargins(10,10,10,8);sl->setSpacing(8);places=new QListWidget;places->setFrameShape(QFrame::NoFrame);places->setIconSize(QSize(21,21));places->setSpacing(1);sl->addWidget(places,1);side->setMinimumWidth(142);split->addWidget(side);
         auto *right=new QWidget;auto *rl=new QVBoxLayout(right);rl->setContentsMargins(0,0,0,0);rl->setSpacing(0);split->addWidget(right);split->setStretchFactor(1,1);split->setSizes({204,836});
-        auto *tabrow=new QWidget;tabrow->setObjectName("tabrow");auto *tl=new QHBoxLayout(tabrow);tl->setContentsMargins(10,5,10,0);tl->setSpacing(5);tabs=new QTabBar;tabs->setTabsClosable(true);tabs->setExpanding(false);tabs->setElideMode(Qt::ElideRight);tabs->setUsesScrollButtons(true);tl->addWidget(tabs,1);plusButton=button(tl,"plus","Nova aba",[this]{addTab(current());});rl->addWidget(tabrow);
+        auto *tabrow=new QWidget;tabrow->setObjectName("tabrow");auto *tl=new QHBoxLayout(tabrow);tl->setContentsMargins(10,5,10,0);tl->setSpacing(5);tabs=new QTabBar;tabs->setTabsClosable(false);tabs->setExpanding(false);tabs->setElideMode(Qt::ElideRight);tabs->setUsesScrollButtons(true);tl->addWidget(tabs,1);plusButton=button(tl,"plus","Nova aba",[this]{addTab(current());});rl->addWidget(tabrow);
         auto *head=new QWidget;auto *hl=new QHBoxLayout(head);hl->setContentsMargins(18,10,12,8);heading=new QLabel;heading->setObjectName("heading");hl->addWidget(heading,1);rl->addWidget(head);
         model=new FileModel(this);proxy=new SortFilter(this);proxy->setSourceModel(model);proxy->setFilterKeyColumn(0);proxy->setFilterCaseSensitivity(Qt::CaseInsensitive);proxy->setDynamicSortFilter(true);proxy->sort(0);
         selection=new QItemSelectionModel(proxy,this);stack=new QStackedWidget;rl->addWidget(stack,1);
         auto *foot=new QWidget;foot->setObjectName("footer");auto *fl=new QHBoxLayout(foot);fl->setContentsMargins(16,7,16,7);status=new QLabel;space=new QLabel;fl->addWidget(status,1);fl->addWidget(space);outer->addWidget(foot);
-        options=new QMenu(this);options->addAction("Nova aba",this,[this]{addTab(current());});options->addAction("Nova pasta",this,[this]{newFolder();});options->addSeparator();hiddenAction=options->addAction("Mostrar arquivos ocultos",this,[this]{hidden=hiddenAction->isChecked();settings.setValue("hidden",hidden);reload();});hiddenAction->setCheckable(true);hiddenAction->setChecked(hidden);themeAction=options->addAction("Tema escuro",this,[this]{toggleTheme();});themeAction->setCheckable(true);options->addSeparator();options->addAction("Sobre",this,[this]{QMessageBox::about(this,"Rusfile Manager","Rusfile Manager 0.2 — Qt Widgets + Rust\nQt "+QString(qVersion())+"\nInterface raster, executável estático.");});moreButton->setMenu(options);moreButton->setPopupMode(QToolButton::InstantPopup);
-        connect(tabs,&QTabBar::currentChanged,this,[this](int i){if(i>=0&&i<histories.size()){active=i;reload();}});connect(tabs,&QTabBar::tabCloseRequested,this,[this](int i){closeTab(i);});connect(places,&QListWidget::itemClicked,this,[this](QListWidgetItem *i){auto p=i->data(PathRole).toString();if(!p.isEmpty())navigate(p);});connect(selection,&QItemSelectionModel::selectionChanged,this,[this]{updateStatus();});
+        options=new QMenu(this);options->addAction("Nova aba",this,[this]{addTab(current());});options->addAction("Nova pasta",this,[this]{newFolder();});options->addSeparator();hiddenAction=options->addAction("Mostrar arquivos ocultos",this,[this]{hidden=hiddenAction->isChecked();settings.setValue("hidden",hidden);reload();});hiddenAction->setCheckable(true);hiddenAction->setChecked(hidden);themeAction=options->addAction("Tema escuro",this,[this]{toggleTheme();});themeAction->setCheckable(true);padAction=options->addAction("Controle XInput",this,[this]{settings.setValue("xinput",padAction->isChecked());configurePad();});padAction->setCheckable(true);padAction->setChecked(settings.value("xinput",true).toBool());options->addSeparator();options->addAction("Sobre",this,[this]{QMessageBox::about(this,"Rusfile Manager","Rusfile Manager 0.2 — Qt Widgets + Rust\nQt "+QString(qVersion())+"\nInterface raster, executável estático.");});moreButton->setMenu(options);moreButton->setPopupMode(QToolButton::InstantPopup);
+        connect(tabs,&QTabBar::currentChanged,this,[this](int i){if(i>=0&&i<histories.size()){active=i;reload();}});connect(places,&QListWidget::itemClicked,this,[this](QListWidgetItem *i){auto p=i->data(PathRole).toString();if(!p.isEmpty())navigate(p);});connect(selection,&QItemSelectionModel::selectionChanged,this,[this]{updateStatus();});
         shortcut("Alt+Left",[this]{step(-1);});shortcut("Alt+Right",[this]{step(1);});shortcut("Alt+Up",[this]{goUp();});shortcut("F5",[this]{reload();});shortcut("Ctrl+L",[this]{address->setFocus();address->selectAll();});shortcut("Ctrl+F",[this]{search->setFocus();search->selectAll();});shortcut("Ctrl+T",[this]{addTab(current());});shortcut("Ctrl+W",[this]{closeTab(active);});shortcut("Ctrl+H",[this]{hidden=!hidden;hiddenAction->setChecked(hidden);settings.setValue("hidden",hidden);reload();});shortcut("Ctrl+Shift+N",[this]{newFolder();});
         // Text fields keep native copy/paste and enter handling; the file shortcuts are scoped below.
-        applyTheme();view(settings.value("grid",true).toBool());if(!testing)addTab(QDir::homePath());
+        applyTheme();view(settings.value("grid",true).toBool());if(!testing){addTab(QDir::homePath());padTimer=new QTimer(this);padTimer->setTimerType(Qt::CoarseTimer);connect(padTimer,&QTimer::timeout,this,[this]{pollPad();});padClock.start();connect(qApp,&QGuiApplication::applicationStateChanged,this,[this](Qt::ApplicationState){padInput.reset();});configurePad();}
     }
     ~Window() override {latest->fetch_add(1,std::memory_order_relaxed);}
     int testModelAndViews(){
+        if(!pad::selfTest())return 21;
+        tabs->addTab("Teste");installTabClose(0);updateTabClose();
+        if(!tabs->tabButton(0,QTabBar::RightSide)||tabs->tabButton(0,QTabBar::RightSide)->isEnabled())return 22;
+        tabs->addTab("Teste 2");installTabClose(1);updateTabClose();
+        if(!tabs->tabButton(0,QTabBar::RightSide)->isEnabled()||!tabs->tabButton(1,QTabBar::RightSide)->isEnabled())return 23;
+        tabs->removeTab(1);tabs->removeTab(0);
+        for(int i=0;i<places->count();++i)if(places->item(i)->text().contains("FAVORITOS"))return 24;
         QVector<Entry> sample={{QStringLiteral("pasta"),0,0,1},{QStringLiteral("ação.exe"),8,10,0},{QStringLiteral("grande.txt"),4096,20,2}};
         for(int i=0;i<10000;++i)sample.append({QStringLiteral("item_%1.bin").arg(i),100,30,0});
         model->replace("Z:/",std::move(sample));
@@ -187,6 +200,53 @@ private:
     template<class F>QToolButton *button(QHBoxLayout *l,const QString &id,const QString &tip,F f){auto *b=new QToolButton;b->setProperty("glyph",id);b->setToolTip(tip);b->setAccessibleName(tip);b->setIconSize(QSize(21,21));b->setFixedSize(35,34);connect(b,&QToolButton::clicked,this,f);l->addWidget(b);return b;}
     template<class F>void shortcut(const QString &key,F f){auto *s=new QShortcut(QKeySequence(key),this);connect(s,&QShortcut::activated,this,f);}
     template<class F>void fileShortcut(QWidget *v,const QString &key,F f){auto *s=new QShortcut(QKeySequence(key),v);s->setContext(Qt::WidgetWithChildrenShortcut);connect(s,&QShortcut::activated,this,f);}
+    void installTabClose(int index){
+        auto *b=new QToolButton(tabs);b->setObjectName("tabClose");b->setProperty("glyph","close");b->setIcon(ico("close"));b->setIconSize(QSize(15,15));b->setFixedSize(22,22);b->setFocusPolicy(Qt::NoFocus);b->setToolTip("Fechar aba");b->setAccessibleName("Fechar aba");
+        tabs->setTabButton(index,QTabBar::RightSide,b);
+        connect(b,&QToolButton::clicked,this,[this,b]{for(int i=0;i<tabs->count();++i)if(tabs->tabButton(i,QTabBar::RightSide)==b){closeTab(i);break;}});
+    }
+    void updateTabClose(){for(int i=0;i<tabs->count();++i)if(auto *b=tabs->tabButton(i,QTabBar::RightSide))b->setEnabled(tabs->count()>1);}
+    void configurePad(){
+        if(!padTimer)return;
+        padInput.reset();padTimer->stop();
+        if(padAction->isChecked()&&controller.load())padTimer->start(250);
+    }
+    void padRate(int ms){if(padTimer->interval()!=ms)padTimer->setInterval(ms);}
+    QAbstractItemView *fileView()const{return qobject_cast<QAbstractItemView*>(stack->currentWidget());}
+    bool ownsWidget(QWidget *w)const{for(;w;w=w->parentWidget())if(w==this)return true;return false;}
+    static int arrowKey(uint16_t d){switch(d){case pad::Up:return Qt::Key_Up;case pad::Down:return Qt::Key_Down;case pad::Left:return Qt::Key_Left;case pad::Right:return Qt::Key_Right;default:return 0;}}
+    static void sendKey(QWidget *w,int key){if(!w||!key)return;QKeyEvent press(QEvent::KeyPress,key,Qt::NoModifier);QCoreApplication::sendEvent(w,&press);}
+    void focusFiles(){if(auto *v=fileView()){v->setFocus();if(!selection->currentIndex().isValid()&&proxy->rowCount())v->setCurrentIndex(proxy->index(0,0));}}
+    void focusPlaces(){places->setFocus();if(!places->currentItem()||!(places->currentItem()->flags()&Qt::ItemIsEnabled)){for(int i=0;i<places->count();++i)if(places->item(i)->flags()&Qt::ItemIsEnabled){places->setCurrentRow(i);break;}}}
+    void pollPad(){
+        auto *popup=qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        const bool menu=popup&&ownsWidget(popup);
+        if(QApplication::applicationState()!=Qt::ApplicationActive||QApplication::activeModalWidget()||(!isActiveWindow()&&!menu)||(QApplication::activePopupWidget()&&!menu)){
+            padInput.reset();padRate(250);return;
+        }
+        XINPUT_STATE state{};bool changed=false;
+        if(!controller.poll(state,changed)){padInput.reset();padRate(250);return;}
+        if(changed)padInput.reset();padRate(33);
+        const auto &g=state.Gamepad;const auto e=padInput.update(g.wButtons,g.sThumbLX,g.sThumbLY,padClock.elapsed());
+        if(menu){
+            // Defer activation: a menu action may open a modal dialog or destroy the menu.
+            if(e.pressed&pad::B){popup->close();return;}
+            if(e.pressed&pad::A){QPointer<QMenu> target(popup);QTimer::singleShot(0,this,[target]{if(target&&QApplication::activePopupWidget()==target.data())sendKey(target.data(),Qt::Key_Return);});return;}
+            if(e.move)sendKey(popup,arrowKey(e.move));return;
+        }
+        if(e.pressed&pad::Y){if(places->hasFocus())focusFiles();else focusPlaces();return;}
+        if(e.pressed&(pad::B|pad::RB)){const int n=tabs->count();if(n>1)tabs->setCurrentIndex((active+n+((e.pressed&pad::B)?-1:1))%n);focusFiles();return;}
+        if(e.pressed&pad::LB){goUp();focusFiles();return;}
+        if(places->hasFocus()){
+            if(e.pressed&pad::A){auto *i=places->currentItem();if(i){auto p=i->data(PathRole).toString();if(!p.isEmpty()){navigate(p);focusFiles();}}return;}
+            if(e.move==pad::Right){focusFiles();return;}
+            if(e.move==pad::Up||e.move==pad::Down){int row=places->currentRow(),step=e.move==pad::Up?-1:1;for(int i=row+step;i>=0&&i<places->count();i+=step)if(places->item(i)->flags()&Qt::ItemIsEnabled){places->setCurrentRow(i);break;}}return;
+        }
+        auto *v=fileView();if(!v)return;
+        if(e.pressed&pad::A){const auto i=selection->currentIndex();if(i.isValid()){const QPersistentModelIndex target(i);const auto id=generation;QTimer::singleShot(0,this,[this,target,id]{if(id==generation&&target.isValid()&&isActiveWindow()&&!QApplication::activeModalWidget())open(target);});}return;}
+        if(e.pressed&pad::X){const auto i=selection->currentIndex();if(i.isValid()){const QPersistentModelIndex target(i);const auto id=generation;QPointer<QAbstractItemView> view(v);QTimer::singleShot(0,this,[this,target,id,view]{if(view&&id==generation&&target.isValid()&&isActiveWindow()&&!QApplication::activeModalWidget()){view->scrollTo(target);context(view.data(),view->visualRect(target).center());}});}return;}
+        if(e.move){if(!selection->currentIndex().isValid()){focusFiles();return;}v->setFocus();sendKey(v,arrowKey(e.move));}
+    }
     void setupView(QAbstractItemView *v){
         v->setModel(proxy);auto *old=v->selectionModel();v->setSelectionModel(selection);if(old&&old!=selection)delete old;
         v->setSelectionMode(QAbstractItemView::ExtendedSelection);v->setSelectionBehavior(QAbstractItemView::SelectRows);v->setEditTriggers(QAbstractItemView::NoEditTriggers);v->setContextMenuPolicy(Qt::CustomContextMenu);v->setFrameShape(QFrame::NoFrame);
@@ -216,9 +276,8 @@ QWidget {color:%1;background:%2;font-family:'Segoe UI';font-size:12px;}
 #toolbar,#tabrow,#footer {background:%3;}
 #toolbar {border-bottom:1px solid %4;}
 #footer {border-top:1px solid %4;}
-#footer QLabel,#brand {color:%5;background:transparent;}
+#footer QLabel {color:%5;background:transparent;}
 #sidebar,#sidebar QListWidget {background:%6;}
-#brand {font-size:10px;font-weight:700;letter-spacing:1px;padding:4px;}
 #heading {font-size:17px;font-weight:600;}
 QToolButton {border:1px solid transparent;border-radius:6px;background:transparent;}
 QToolButton:hover {background:%7;}
@@ -236,6 +295,10 @@ QHeaderView::section {background:%3;color:%5;border:none;border-bottom:1px solid
 QTabBar::tab {background:%6;color:%5;border:1px solid %4;border-bottom:none;padding:8px 15px;min-width:86px;max-width:180px;border-top-left-radius:7px;border-top-right-radius:7px;}
 QTabBar::tab:selected {background:%2;color:%1;border-top:2px solid #4da4f0;}
 QTabBar::tab:hover {background:%7;}
+QToolButton#tabClose {background:transparent;border:1px solid transparent;border-radius:5px;padding:0;}
+QToolButton#tabClose:hover {background:%7;border-color:%4;}
+QToolButton#tabClose:pressed {background:%8;}
+QListWidget:focus,QListView:focus,QTreeView:focus {border:1px solid #4389ca;}
 QMenu {background:%6;border:1px solid %4;padding:5px;}
 QMenu::item {padding:7px 24px;border-radius:4px;}
 QMenu::item:selected {background:%8;}
@@ -254,7 +317,6 @@ QSplitter::handle {background:%4;}
         places->clear();
         auto section=[this](QString s){auto *i=new QListWidgetItem(s,places);i->setFlags(Qt::NoItemFlags);QFont f=i->font();f.setBold(true);f.setPointSizeF(9);i->setFont(f);};
         auto item=[this](QString s,QString p,QString icon){if(p.isEmpty())return;auto *i=new QListWidgetItem(ico(icon),s,places);i->setData(PathRole,cleanLocation(p));i->setToolTip(native(p));};
-        section("  FAVORITOS");
         item("Início",QDir::homePath(),"home");
         item("Desktop",QStandardPaths::writableLocation(QStandardPaths::DesktopLocation),"desktop");
         item("Documentos",QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),"documents");
@@ -264,8 +326,8 @@ QSplitter::handle {background:%4;}
         highlightPlace();
     }
     void highlightPlace(){places->clearSelection();for(int i=0;i<places->count();++i){auto *it=places->item(i);if(it->data(PathRole).toString().compare(current(),Qt::CaseInsensitive)==0){it->setSelected(true);break;}}}
-    void addTab(QString p){QSignalBlocker b(tabs);p=cleanLocation(p);histories.append({{p},0});active=histories.size()-1;tabs->addTab(label(p));tabs->setCurrentIndex(active);reload();}
-    void closeTab(int i){if(histories.size()<=1||i<0||i>=histories.size())return;QSignalBlocker b(tabs);histories.removeAt(i);tabs->removeTab(i);if(i<active)--active;else if(i==active)active=qMin(i,int(histories.size()-1));tabs->setCurrentIndex(active);reload();}
+    void addTab(QString p){QSignalBlocker b(tabs);p=cleanLocation(p);histories.append({{p},0});active=histories.size()-1;tabs->addTab(label(p));installTabClose(active);updateTabClose();tabs->setCurrentIndex(active);reload();}
+    void closeTab(int i){if(histories.size()<=1||i<0||i>=histories.size())return;QSignalBlocker b(tabs);histories.removeAt(i);tabs->removeTab(i);updateTabClose();if(i<active)--active;else if(i==active)active=qMin(i,int(histories.size()-1));tabs->setCurrentIndex(active);reload();}
     void navigate(QString p){p=cleanLocation(p);auto &t=histories[active];if(t.path()!=p){while(t.paths.size()>t.index+1)t.paths.removeLast();t.paths<<p;t.index++;if(t.paths.size()>128){t.paths.removeFirst();--t.index;}}reload();}
     void goUp(){const auto p=current();if(driveRoot(p)||p=="/")return;auto parent=cleanLocation(QFileInfo(p).path());if(parent!=p&&!parent.isEmpty()&&parent!=".")navigate(parent);}
     void step(int n){auto &t=histories[active];if(t.index+n>=0&&t.index+n<t.paths.size()){t.index+=n;reload();}}

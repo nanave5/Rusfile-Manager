@@ -99,3 +99,22 @@ Foram removidos somente os atalhos Downloads, Imagens, Vídeos e Músicas da bar
 - Testes de enumeração/cancelamento Rust e `--model-test` (10.003 entradas sintéticas, filtros, ordenação, seleção, troca de visualização e limpeza). O CI executa o teste antes do smoke test existente. A configuração do Qt estático e o cache de build anterior foram preservados.
 
 A redução real depende da pasta, do Wine e do tradutor de CPU; o custo base do Qt não foi eliminado. Compare a mesma pasta, tamanho da janela e modo de visualização, após alguns segundos ocioso, na mesma sessão do Wine. No Android, compare PSS (e, se disponível, USS) do mesmo conjunto de processos; não compare RSS de um processo com PSS de outro. Não há medição real de RAM incluída neste patch.
+
+
+### Abas, barra lateral e XInput
+
+- Botão × das abas desenhado pelo aplicativo, com ícone e cores dos temas claro e escuro. A última aba permanece aberta; seu botão fica desabilitado. Os rótulos RUSFILE / MANAGER e FAVORITOS foram removidos, sem remover os atalhos Início, Desktop ou Documentos. UNIDADES permanece.
+- Controle XInput ativado por padrão, com opção persistente no menu Mais opções. O programa tenta carregar `xinput1_4.dll`, `xinput1_3.dll` ou `xinput9_1_0.dll` do diretório de sistema do Windows/Wine; não distribui DLLs extras. Sem essas APIs o app continua funcionando com mouse/teclado. O primeiro controle XInput detectado é utilizado.
+
+| Controle | Ação |
+|---|---|
+| D-pad / analógico esquerdo | Navegar pela grade, lista ou barra lateral |
+| A | Abrir item/pasta ou ativar opção de menu |
+| B | Aba anterior ou fechar menu |
+| X | Menu de contexto do item em foco |
+| Y | Alternar entre arquivos e barra lateral |
+| LB | Subir uma pasta |
+| RB | Próxima aba |
+
+- Repetição somente para direções, zona morta do analógico, proteção contra botão mantido durante troca de foco/reconexão. Polling de aproximadamente 30 Hz com controle conectado e janela ativa, 4 Hz quando desconectado ou em segundo plano (sem consultar XInput quando inativo); sem novo worker. Diálogos modais continuam usando mouse/teclado, inclusive confirmações de exclusão. A compatibilidade depende do Wine/Proton expor o controle como XInput; não converte DirectInput nem Android diretamente.
+- O teste `--model-test` inclui verificações do estado dos botões de aba e da lógica de entrada. A lógica independente de Qt foi testada localmente em C++17; a compilação Windows e o funcionamento com um controle real ainda precisam ser testados.
